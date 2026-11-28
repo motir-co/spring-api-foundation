@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+    # `ready_for_review` starts the run when a draft is marked ready: the job
+    # below skips while the pull request is a draft, and without this type
+    # nothing would run at that moment.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+# Cancel older runs on the same ref when a new commit lands (saves CI minutes).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The SCIP index — the precise code facts Motir's code graph serves for this
+  # repository, built here in CI and uploaded straight to the code graph. A thin
+  # caller of motir-core's shared workflow, pinned to @main so a fix there
+  # reaches every project made from this template with no edit here. The
+  # shared workflow picks its runner through `vars.MOTIR_RUNNER` (Motir's
+  # fleet while Motir hosts this repository's CI), falling back to
+  # `ubuntu-latest` when the variable is unset.
+  #
+  # Motir installs the upload credential itself (the MOTIR_SCIP_UPLOAD_TOKEN
+  # secret and the MOTIR_CODEGRAPH_REPOSITORY_ID / MOTIR_CODEGRAPH_UPLOAD_URL
+  # variables) once the code graph has registered the repository. Until then,
+  # and always on the template itself, the job ends green with `skipped: not
+  # configured for SCIP upload`. A pull request's run prints its skip and
+  # uploads nothing: only the default branch is uploaded.
+  #
+  # `java-version` is build.gradle's toolchain (`JavaLanguageVersion.of(17)`):
+  # keep the two equal. scip-java is not on a stock runner, so the command
+  # fetches coursier at a pinned release, checks it against its SHA-256, and
+  # launches scip-java at the version the code graph's own indexer pins.
+  # scip-java drives the build through ./gradlew, with its compiler plug-in
+  # attached, and writes index.scip at the root.
+  scip:
+    name: SCIP index
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    uses: motir-co/motir-core/.github/workflows/scip-upload.yml@main
+    with:
+      indexer: scip-java
+      java-version: '17'
+      index-command: |
+        set -euo pipefail
+        coursier_version=2.1.24
+        coursier_sha256=7aa975f12469726d6bb87852107afe0b8d6f3c82b12a49ef43cc6647c4e057ca
+        coursier="${RUNNER_TEMP:-/tmp}/coursier"
+        curl -fsSL -o "$coursier" \
+          "https://github.com/coursier/coursier/releases/download/v${coursier_version}/coursier"
+        echo "${coursier_sha256}  ${coursier}" | sha256sum -c -
+        chmod +x "$coursier"
+        "$coursier" launch com.sourcegraph:scip-java_2.13:0.12.3 \
+          -M com.sourcegraph.scip_java.ScipJava -- index --output index.scip
+    secrets: inherit
